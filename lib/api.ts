@@ -42,11 +42,26 @@ export function isAuthenticationError(cause: unknown) { return cause instanceof 
 
 // fetch() rejects with a bare TypeError ("Failed to fetch") when the network, DNS,
 // a redirect on a CORS request or a CORS-less firewall answer blocks the response.
+// The WordPress host intermittently stalls connections, so every attempt has a
+// deadline and idempotent GET reads retry once on a fresh request.
+const requestTimeoutMs = 20_000;
+const readRetryDelayMs = 1_200;
+
+async function attempt(url: string, init: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+  try { return await fetch(url, { ...init, signal: controller.signal }); }
+  finally { clearTimeout(timer); }
+}
+
 async function send(url: string, init: RequestInit): Promise<Response> {
-  try { return await fetch(url, init); }
-  catch (cause) {
-    if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
-    throw new ApiError("تعذر الوصول لسيرفر WordPress. اتأكد من الإنترنت وحاول تاني، ولو المشكلة مستمرة بلّغ مسؤول الموقع.", 0);
+  const retries = (init.method || "GET").toUpperCase() === "GET" ? 1 : 0;
+  for (let index = 0; ; index += 1) {
+    try { return await attempt(url, init); }
+    catch {
+      if (index < retries) { await new Promise((resolve) => setTimeout(resolve, readRetryDelayMs)); continue; }
+      throw new ApiError("تعذر الوصول لسيرفر WordPress. اتأكد من الإنترنت وحاول تاني، ولو المشكلة مستمرة بلّغ مسؤول الموقع.", 0);
+    }
   }
 }
 
