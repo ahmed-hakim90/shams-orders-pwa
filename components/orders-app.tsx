@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { addFollowUp, bulkAssignOrders, clearStoredToken, getBranches, getMe, getOrders, getStoredToken, getStoredUser, isAuthenticationError, isDemoMode, login, updateOrderStatus } from "@/lib/api";
 import { demoBranches, demoOrders, demoUser } from "@/lib/demo-data";
-import type { Branch, Order, OrderQuery, OrdersPage, OrderStatus, User } from "@/lib/types";
+import type { Branch, Order, OrderStatus, User } from "@/lib/types";
 import { Icon } from "./icons";
 import { BrandLogo } from "./brand-logo";
 import { ServiceWorker } from "./service-worker";
@@ -24,10 +24,10 @@ const statusOptions: { value: "all" | OrderStatus; label: string }[] = [
 type NotificationEvent = { id: string; orderId: number; orderNumber: string; title: string; message: string; createdAt: string };
 type ListPreferences = { query: string; status: "all" | OrderStatus; dateFrom: string; dateTo: string; branch: string; paymentMethod: string };
 const defaultListPreferences: ListPreferences = { query: "", status: "all", dateFrom: "", dateTo: "", branch: "", paymentMethod: "" };
-// The host firewall answers 403, with no CORS header, when per_page is 50 or more.
-const ordersPerPage = 49;
-const fullListBatchSize = 3;
-const fullListRetryDelayMs = 800;
+// The WordPress host stalls under bulk reads (and 403s per_page >= 50), so the
+// workspace reads one 20-order page at a time and never walks the full list.
+const ordersPerPage = 20;
+const searchDebounceMs = 450;
 
 export function OrdersApp() {
   const router = useRouter();
@@ -47,6 +47,7 @@ export function OrdersApp() {
   const [refreshing, setRefreshing] = useState(false);
   const [status, setStatus] = useState<"all" | OrderStatus>(initialPreferences.status);
   const [query, setQuery] = useState(initialPreferences.query);
+  const [searchTerm, setSearchTerm] = useState(initialPreferences.query.trim());
   const [dateFrom, setDateFrom] = useState(initialPreferences.dateFrom);
   const [dateTo, setDateTo] = useState(initialPreferences.dateTo);
   const [branchFilter, setBranchFilter] = useState(initialPreferences.branch);
@@ -56,8 +57,6 @@ export function OrdersApp() {
   const [totalOrders, setTotalOrders] = useState(isDemoMode ? demoOrders.length : initialSnapshot?.orders.length || 0);
   const [totalPages, setTotalPages] = useState(1);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [partialOrders, setPartialOrders] = useState(false);
-  const [fullListAttempt, setFullListAttempt] = useState(0);
   const paymentMethods = useMemo(() => {
     const discovered = paymentMethodEntries(orders);
     if (!paymentFilter || discovered.some(([value]) => value === paymentFilter)) return discovered;
@@ -74,7 +73,6 @@ export function OrdersApp() {
   const knownOrders = useRef<Map<number, Order>>(new Map((isDemoMode ? demoOrders : initialSnapshot?.orders || []).map((order) => [order.id, order])));
   const filtersMounted = useRef(false);
   const loadMoreTrigger = useRef<HTMLDivElement | null>(null);
-  const allOrdersLoadKey = useRef("");
 
   useEffect(() => {
     if (isDemoMode) return;
@@ -90,7 +88,7 @@ export function OrdersApp() {
     }
     getMe()
       .then(async (nextUser) => {
-        const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...toOrderQuery({ ...initialPreferences, query: "" }), perPage: ordersPerPage }), nextUser.role === "admin" ? getBranches() : Promise.resolve([])]);
+        const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...toOrderQuery({ ...initialPreferences, query: initialPreferences.query.trim() }), perPage: ordersPerPage }), nextUser.role === "admin" ? getBranches() : Promise.resolve([])]);
         knownOrders.current = new Map(ordersPage.orders.map((order) => [order.id, order]));
         setUser(nextUser); setOrders(ordersPage.orders); setBranches(nextBranches); setTotalOrders(ordersPage.total); setTotalPages(ordersPage.totalPages);
       })
@@ -112,7 +110,7 @@ export function OrdersApp() {
     const loadFilteredOrders = async () => {
       setLoading(true); setError("");
       try {
-        const result = await getOrders({ ...currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage });
+        const result = await getOrders({ ...currentOrderQuery(searchTerm, status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage });
         result.orders.forEach((order) => knownOrders.current.set(order.id, order));
         setOrders(result.orders); setPage(1); setTotalOrders(result.total); setTotalPages(result.totalPages); setSelectedIds(new Set());
       } catch (cause) {
@@ -121,7 +119,14 @@ export function OrdersApp() {
       } finally { setLoading(false); }
     };
     void loadFilteredOrders();
-  }, [branchFilter, dateFrom, dateTo, paymentFilter, status, user]);
+  }, [branchFilter, dateFrom, dateTo, paymentFilter, searchTerm, status, user]);
+
+  useEffect(() => {
+    const next = query.trim();
+    if (next === searchTerm) return;
+    const timer = window.setTimeout(() => setSearchTerm(next), searchDebounceMs);
+    return () => window.clearTimeout(timer);
+  }, [query, searchTerm]);
 
   useEffect(() => {
     if (loading || typeof window === "undefined") return;
@@ -164,7 +169,7 @@ export function OrdersApp() {
     if (!user || isDemoMode) return;
     const poll = async () => {
       try {
-        const result = await getOrders({ ...currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage });
+        const result = await getOrders({ ...currentOrderQuery(searchTerm, status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage });
         const events = detectOrderEvents(knownOrders.current, result.orders, user);
         result.orders.forEach((order) => knownOrders.current.set(order.id, order));
         setOrders((current) => mergeOrdersNewestFirst(current, result.orders));
@@ -176,7 +181,7 @@ export function OrdersApp() {
     return () => window.clearInterval(timer);
     // publishEvents intentionally shares this polling lifecycle's current user and permission state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [branchFilter, dateFrom, dateTo, notificationsEnabled, paymentFilter, status, user]);
+  }, [branchFilter, dateFrom, dateTo, notificationsEnabled, paymentFilter, searchTerm, status, user]);
 
   useEffect(() => {
     const trigger = loadMoreTrigger.current;
@@ -189,41 +194,6 @@ export function OrdersApp() {
     // loadMoreOrders reads the current page/filter state represented by these dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, loadingMore, page, totalPages, view]);
-
-  useEffect(() => {
-    if (isDemoMode || !user || status !== "all" || loading || totalPages <= 1 || orders.length >= totalOrders) return;
-    const loadKey = [dateFrom, dateTo, branchFilter, paymentFilter, totalOrders, fullListAttempt].join("|");
-    if (allOrdersLoadKey.current === loadKey) return;
-    allOrdersLoadKey.current = loadKey;
-    let cancelled = false;
-    const loadEveryPage = async () => {
-      setLoadingMore(true);
-      setPartialOrders(false);
-      const query = currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter);
-      try {
-        for (let firstPage = 2; firstPage <= totalPages && !cancelled; firstPage += fullListBatchSize) {
-          const pageNumbers = Array.from({ length: Math.min(fullListBatchSize, totalPages - firstPage + 1) }, (_, index) => firstPage + index);
-          const results = await getOrdersBatch(pageNumbers, query);
-          if (cancelled) return;
-          if (!results) { setPartialOrders(true); break; }
-          const incoming = results.flatMap((result) => result.orders);
-          incoming.forEach((order) => knownOrders.current.set(order.id, order));
-          setOrders((current) => mergeOrdersNewestFirst(current, incoming));
-          setPage(pageNumbers.at(-1) || firstPage);
-        }
-      } catch (cause) {
-        if (cancelled) return;
-        if (isAuthenticationError(cause)) { clearStoredToken(); clearDashboardSnapshot(); clearOrderSnapshots(); setUser(null); }
-        else setError(cause instanceof Error ? cause.message : "تعذر تحميل كل الأوردرات");
-      } finally {
-        if (!cancelled) setLoadingMore(false);
-      }
-    };
-    void loadEveryPage();
-    return () => { cancelled = true; setLoadingMore(false); };
-    // orders.length changes as each batch arrives; restarting here would cancel the same full-list load.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [branchFilter, dateFrom, dateTo, fullListAttempt, loading, paymentFilter, status, totalOrders, totalPages, user]);
 
   function publishEvents(events: NotificationEvent[]) {
     if (!events.length || !user) return;
@@ -267,9 +237,10 @@ export function OrdersApp() {
       order.branch?.name, order.payment_method, order.address,
     ].filter(Boolean).join(" "));
     const matchesLocalSearch = !needle || searchable.includes(needle);
-    if (!isDemoMode) return matchesLocalSearch;
+    // WordPress already applied searchTerm; local matching only bridges the debounce while typing.
+    if (!isDemoMode) return query.trim() === searchTerm || matchesLocalSearch;
     return matchesStatus && matchesDateFrom && matchesDateTo && matchesBranch && matchesPayment && matchesLocalSearch;
-  }), [branchFilter, dateFrom, dateTo, orders, paymentFilter, query, status]);
+  }), [branchFilter, dateFrom, dateTo, orders, paymentFilter, query, searchTerm, status]);
 
   const counts = useMemo(() => ({
     total: isDemoMode ? orders.length : totalOrders,
@@ -292,7 +263,7 @@ export function OrdersApp() {
     setLoading(true); setError("");
     try {
       const nextUser = await login(username, password, remember);
-      const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage }), nextUser.role === "admin" ? getBranches() : Promise.resolve([])]);
+      const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...currentOrderQuery(searchTerm, status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage }), nextUser.role === "admin" ? getBranches() : Promise.resolve([])]);
       knownOrders.current = new Map(ordersPage.orders.map((order) => [order.id, order]));
       setUser(nextUser); setOrders(ordersPage.orders); setBranches(nextBranches); setTotalOrders(ordersPage.total); setTotalPages(ordersPage.totalPages);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "تعذر تسجيل الدخول"); }
@@ -305,7 +276,7 @@ export function OrdersApp() {
     if (isDemoMode || refreshing) return;
     setRefreshing(true); setError("");
     try {
-      const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage }), user?.role === "admin" ? getBranches() : Promise.resolve([])]);
+      const [ordersPage, nextBranches] = await Promise.all([getOrders({ ...currentOrderQuery(searchTerm, status, dateFrom, dateTo, branchFilter, paymentFilter), perPage: ordersPerPage }), user?.role === "admin" ? getBranches() : Promise.resolve([])]);
       const events = user ? detectOrderEvents(knownOrders.current, ordersPage.orders, user) : [];
       ordersPage.orders.forEach((order) => knownOrders.current.set(order.id, order));
       setOrders((current) => mergeOrdersNewestFirst(current, ordersPage.orders));
@@ -322,7 +293,7 @@ export function OrdersApp() {
     setLoadingMore(true); setError("");
     try {
       const nextPage = page + 1;
-      const result = await getOrders({ ...currentOrderQuery("", status, dateFrom, dateTo, branchFilter, paymentFilter), page: nextPage, perPage: ordersPerPage });
+      const result = await getOrders({ ...currentOrderQuery(searchTerm, status, dateFrom, dateTo, branchFilter, paymentFilter), page: nextPage, perPage: ordersPerPage });
       setOrders((current) => mergeOrdersNewestFirst(current, result.orders));
       result.orders.forEach((order) => knownOrders.current.set(order.id, order));
       setPage(nextPage); setTotalOrders(result.total); setTotalPages(result.totalPages);
@@ -435,9 +406,9 @@ export function OrdersApp() {
             <Stat label="قيد التنفيذ" value={counts.active} icon="grid" tone="blue" />
             <Stat label="مكتمل" value={counts.completed} icon="orders" tone="green" />
           </section>}
-          {view !== "branches" && partialOrders && <div className="notice" role="status">
-            <span>لم تكتمل قراءة كل الأوردرات: تم تحميل {orders.length.toLocaleString("ar-EG")} من {counts.total.toLocaleString("ar-EG")}. أرقام «بدون فرع» و«قيد التنفيذ» و«مكتمل» أدنى قيمة فعلية لها.</span>
-            <button onClick={() => setFullListAttempt((attempt) => attempt + 1)}>إعادة المحاولة</button>
+          {view !== "branches" && !isDemoMode && orders.length < counts.total && <div className="notice" role="status">
+            <span>معروض آخر {orders.length.toLocaleString("ar-EG")} أوردر من {counts.total.toLocaleString("ar-EG")}. أرقام «بدون فرع» و«قيد التنفيذ» و«مكتمل» محسوبة من الأوردرات المعروضة بس.</span>
+            <button disabled={loadingMore} onClick={loadMoreOrders}>{loadingMore ? "جاري التحميل…" : `تحميل ${ordersPerPage.toLocaleString("ar-EG")} كمان`}</button>
           </div>}
 
           {view === "overview" && <Overview orders={orders} counts={counts} onOpenOrders={() => setView("orders")} onOpenOrder={(order) => router.push(`/orders/${order.id}`)} />}
@@ -451,9 +422,9 @@ export function OrdersApp() {
               <button className={`advanced-filter-toggle ${filtersOpen ? "is-open" : ""}`} onClick={() => setFiltersOpen((current) => !current)} aria-expanded={filtersOpen} aria-controls="advanced-order-filters"><Icon name="filter" />فلاتر{activeAdvancedFilterCount(dateFrom, dateTo, branchFilter, paymentFilter) > 0 && <b>{activeAdvancedFilterCount(dateFrom, dateTo, branchFilter, paymentFilter).toLocaleString("ar-EG")}</b>}</button>
             </div>
             {filtersOpen && <div className="advanced-filters" id="advanced-order-filters"><label>من تاريخ<input type="date" value={dateFrom} max={dateTo || undefined} onChange={(event) => setDateFrom(event.target.value)} /></label><label>إلى تاريخ<input type="date" value={dateTo} min={dateFrom || undefined} onChange={(event) => setDateTo(event.target.value)} /></label>{user.role === "admin" && <label>الفرع<select value={branchFilter} onChange={(event) => setBranchFilter(event.target.value)}><option value="">كل الفروع</option><option value="unassigned">بدون فرع</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label>}<label>طريقة الدفع<select value={paymentFilter} onChange={(event) => setPaymentFilter(event.target.value)}><option value="">كل طرق الدفع</option>{paymentMethods.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><button className="clear-filters" disabled={!dateFrom && !dateTo && !branchFilter && !paymentFilter} onClick={() => { setDateFrom(""); setDateTo(""); setBranchFilter(""); setPaymentFilter(""); }}>مسح الفلاتر</button></div>}
-            <div className="results-summary" id="search-results-count" aria-live="polite"><strong>{(query.trim() ? filtered.length : isDemoMode ? filtered.length : totalOrders).toLocaleString("ar-EG")}</strong> أوردر مطابق{query && <span>للبحث عن «{query.trim()}»</span>}</div>
+            <div className="results-summary" id="search-results-count" aria-live="polite"><strong>{(isDemoMode || query.trim() !== searchTerm ? filtered.length : totalOrders).toLocaleString("ar-EG")}</strong> أوردر مطابق{query && <span>للبحث عن «{query.trim()}»</span>}</div>
             {user.role === "admin" && selectedIds.size > 0 && <div className="bulk-bar" role="region" aria-label="توزيع الأوردرات المحددة"><strong>تم اختيار {selectedIds.size.toLocaleString("ar-EG")} أوردر</strong><label><span className="sr-only">اختار الفرع</span><select value={bulkBranchId} onChange={(event) => setBulkBranchId(event.target.value ? Number(event.target.value) : "")}><option value="">اختار الفرع</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select></label><button className="primary" disabled={!bulkBranchId || bulkSaving} onClick={handleBulkAssign}>{bulkSaving ? "جاري التوزيع…" : "توزيع الأوردرات"}</button><button className="clear-selection" onClick={() => setSelectedIds(new Set())}>إلغاء التحديد</button></div>}
-            {loading ? <div className="state-box"><span className="loader"/>جاري تحميل الأوردرات…</div> : filtered.length === 0 ? <div className="state-box"><Icon name="search"/><strong>مفيش أوردرات مطابقة</strong><small>راجع الاسم أو رقم الأوردر، أو غيّر الفلاتر.</small>{(query || activeAdvancedFilterCount(dateFrom, dateTo, branchFilter, paymentFilter) > 0) && <button className="secondary" onClick={() => { setQuery(""); setDateFrom(""); setDateTo(""); setBranchFilter(""); setPaymentFilter(""); setStatus("all"); }}>مسح البحث والفلاتر</button>}</div> : <><OrderList orders={filtered} isAdmin={user.role === "admin"} selectedIds={selectedIds} quickOrderId={quickOrderId} quickSavingId={quickSavingId} onQuickToggle={(id) => setQuickOrderId((current) => current === id ? null : id)} onQuickStatus={handleQuickStatus} onQuickFollowUp={handleQuickFollowUp} onSelect={openOrder} onToggle={(id) => setSelectedIds((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })} onToggleAll={() => setSelectedIds((current) => filtered.every((order) => current.has(order.id)) ? new Set() : new Set(filtered.map((order) => order.id)))} />{!isDemoMode && page < totalPages && <div ref={loadMoreTrigger} className="load-more" aria-live="polite"><span>تم عرض {orders.length.toLocaleString("ar-EG")} من {totalOrders.toLocaleString("ar-EG")} — باقي الأوردرات بتتحمل تلقائيًا</span><button className="secondary" disabled={loadingMore} onClick={loadMoreOrders}>{loadingMore ? "جاري التحميل…" : "تحميل أوردرات إضافية الآن"}</button></div>}</>}
+            {loading ? <div className="state-box"><span className="loader"/>جاري تحميل الأوردرات…</div> : filtered.length === 0 ? <div className="state-box"><Icon name="search"/><strong>مفيش أوردرات مطابقة</strong><small>راجع الاسم أو رقم الأوردر، أو غيّر الفلاتر.</small>{(query || activeAdvancedFilterCount(dateFrom, dateTo, branchFilter, paymentFilter) > 0) && <button className="secondary" onClick={() => { setQuery(""); setDateFrom(""); setDateTo(""); setBranchFilter(""); setPaymentFilter(""); setStatus("all"); }}>مسح البحث والفلاتر</button>}</div> : <><OrderList orders={filtered} isAdmin={user.role === "admin"} selectedIds={selectedIds} quickOrderId={quickOrderId} quickSavingId={quickSavingId} onQuickToggle={(id) => setQuickOrderId((current) => current === id ? null : id)} onQuickStatus={handleQuickStatus} onQuickFollowUp={handleQuickFollowUp} onSelect={openOrder} onToggle={(id) => setSelectedIds((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; })} onToggleAll={() => setSelectedIds((current) => filtered.every((order) => current.has(order.id)) ? new Set() : new Set(filtered.map((order) => order.id)))} />{!isDemoMode && page < totalPages && <div ref={loadMoreTrigger} className="load-more" aria-live="polite"><span>تم عرض {orders.length.toLocaleString("ar-EG")} من {totalOrders.toLocaleString("ar-EG")} — انزل لآخر القائمة أو دوس لتحميل {ordersPerPage.toLocaleString("ar-EG")} كمان</span><button className="secondary" disabled={loadingMore} onClick={loadMoreOrders}>{loadingMore ? "جاري التحميل…" : `تحميل ${ordersPerPage.toLocaleString("ar-EG")} أوردر كمان`}</button></div>}</>}
           </section>}
         </div>
       </main>
@@ -528,19 +499,6 @@ function readListPreferences(): ListPreferences {
 function toOrderQuery(preferences: ListPreferences) {
   return { status: preferences.status, search: preferences.query, dateFrom: preferences.dateFrom, dateTo: preferences.dateTo, branch: preferences.branch, paymentMethod: preferences.paymentMethod };
 }
-async function getOrdersBatch(pages: number[], query: OrderQuery): Promise<OrdersPage[] | null> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      return await Promise.all(pages.map((page) => getOrders({ ...query, page, perPage: ordersPerPage })));
-    } catch (cause) {
-      if (isAuthenticationError(cause)) throw cause;
-      if (attempt === 1) return null;
-      await new Promise((resolve) => setTimeout(resolve, fullListRetryDelayMs));
-    }
-  }
-  return null;
-}
-
 function currentOrderQuery(query: string, status: "all" | OrderStatus, dateFrom: string, dateTo: string, branch: string, paymentMethod: string) {
   return toOrderQuery({ query, status, dateFrom, dateTo, branch, paymentMethod });
 }
