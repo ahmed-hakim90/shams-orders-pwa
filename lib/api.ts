@@ -40,6 +40,16 @@ function storeUser(user: User, persistent = Boolean(localStorage.getItem(tokenKe
 
 export function isAuthenticationError(cause: unknown) { return cause instanceof ApiError && cause.status === 401; }
 
+// fetch() rejects with a bare TypeError ("Failed to fetch") when the network, DNS,
+// a redirect on a CORS request or a CORS-less firewall answer blocks the response.
+async function send(url: string, init: RequestInit): Promise<Response> {
+  try { return await fetch(url, init); }
+  catch (cause) {
+    if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
+    throw new ApiError("تعذر الوصول لسيرفر WordPress. اتأكد من الإنترنت وحاول تاني، ولو المشكلة مستمرة بلّغ مسؤول الموقع.", 0);
+  }
+}
+
 async function readResponse<T>(response: Response): Promise<T> {
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new ApiError(payload?.message || "تعذر الاتصال بـWordPress", response.status);
@@ -50,7 +60,7 @@ async function readResponse<T>(response: Response): Promise<T> {
 async function request<T>(path: string, init: RequestInit = {}, base: string | null = root): Promise<T> {
   if (!base) throw new Error("demo_mode");
   const token = getStoredToken();
-  const response = await fetch(`${base}${path}`, {
+  const response = await send(`${base}${path}`, {
     ...init,
     cache: "no-store",
     headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...init.headers },
@@ -61,7 +71,7 @@ async function request<T>(path: string, init: RequestInit = {}, base: string | n
 async function requestOrders(path: string, page: number): Promise<OrdersPage> {
   if (!root) throw new Error("demo_mode");
   const token = getStoredToken();
-  const response = await fetch(`${root}${path}`, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const response = await send(`${root}${path}`, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : {} });
   const orders = await readResponse<Order[]>(response);
   return {
     orders,
@@ -109,7 +119,7 @@ export const addFollowUp = (id: number, note: string) => request<Order>(`/orders
 async function requestReconciliationItems(path: string, page: number): Promise<ReconciliationPage> {
   if (!catalogRoot) throw new Error("demo_mode");
   const token = getStoredToken();
-  const response = await fetch(`${catalogRoot}${path}`, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  const response = await send(`${catalogRoot}${path}`, { cache: "no-store", headers: token ? { Authorization: `Bearer ${token}` } : {} });
   const items = await readResponse<ReconciliationItem[]>(response);
   return {
     items,
