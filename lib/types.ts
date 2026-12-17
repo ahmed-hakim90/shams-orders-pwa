@@ -1,5 +1,5 @@
 export type Role = "admin" | "branch";
-export type OrderStatus = "pending" | "processing" | "on-hold" | "completed" | "cancelled" | "refunded" | "failed" | "checkout-draft";
+export type OrderStatus = "pending" | "processing" | "on-hold" | "completed" | "cancelled" | "refunded" | "failed" | "checkout-draft" | "po-request" | "po-confirmed" | "po-arrived";
 
 export interface User { id: number; name: string; role: Role }
 export interface Branch { id: number; name: string }
@@ -7,6 +7,7 @@ export interface OrderItem { id: number; name: string; sku?: string; quantity: n
 export interface OrderTotal { label: string; value: string }
 export interface StoreDetails { name: string; address: string; phone: string; email: string; url: string }
 export interface OrderActivity { id: number; content: string; created_at: string }
+export interface PreorderDetails { terms_version: string; terms_lang: string; agreed_at: string | null; indicative_price: string | null }
 export interface Order {
   id: number;
   number: string;
@@ -36,6 +37,8 @@ export interface Order {
   totals?: OrderTotal[];
   store?: StoreDetails;
   activity?: OrderActivity[];
+  created_via?: string;
+  preorder?: PreorderDetails | null;
 }
 
 export interface OrdersPage {

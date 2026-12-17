@@ -5,7 +5,7 @@ import { FormEvent, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { addFollowUp, assignOrder, getBranches, getMe, getOrder, getStoredToken, isDemoMode, updateOrderPayment, updateOrderStatus } from "@/lib/api";
 import { demoBranches, demoOrders, demoUser } from "@/lib/demo-data";
-import type { Branch, Order, OrderItem, OrderStatus, User } from "@/lib/types";
+import type { Branch, Order, OrderItem, OrderStatus, PreorderDetails, User } from "@/lib/types";
 import { Icon } from "./icons";
 import { BrandLogo } from "./brand-logo";
 import { ServiceWorker } from "./service-worker";
@@ -13,7 +13,7 @@ import { formatStoreDateTime } from "@/lib/store-date";
 import { getDashboardSnapshot } from "@/lib/dashboard-cache";
 import { getOrderSnapshot, setOrderSnapshot } from "@/lib/order-cache";
 import { orderConfirmationWhatsAppUrl } from "@/lib/whatsapp";
-import { allowedStatusTransitions, operationalStatuses, statusLabel } from "@/lib/order-workflow";
+import { allowedStatusTransitions, paymentMethodLabel, statusLabel, workflowStatuses } from "@/lib/order-workflow";
 
 export function OrderDetailsPage({ orderId }: { orderId: number }) {
   const router = useRouter();
@@ -138,13 +138,15 @@ export function OrderDetailsPage({ orderId }: { orderId: number }) {
               <div className="detail-grid"><Info label="العنوان" value={shippingAddress} multiline/><Info label="طريقة الشحن" value={order.shipping_method || "غير محددة"}/></div>
               {order.customer_note && <div className="customer-note"><strong>ملاحظة العميل</strong><p>{order.customer_note}</p></div>}
             </section>
+
+            {order.preorder && <PreorderCard preorder={order.preorder}/>}
           </div>
 
           <aside className="order-side-column">
             <section className="detail-card operations-card">
               <header><div><span className="section-icon orange"><Icon name="grid"/></span><div><h2>تشغيل الأوردر</h2><p>التوزيع والحالة الحالية</p></div></div></header>
               {user.role === "admin" && <div className="distribution-box"><div><strong>{order.branch ? "إعادة توزيع الأوردر" : "الأوردر محتاج يتوزع"}</strong><p>{order.branch ? `موزع حاليًا على ${order.branch.name}` : "اختار الفرع المسؤول ثم اضغط زر التوزيع."}</p></div><label htmlFor="branch-select">الفرع المسؤول</label><select id="branch-select" value={selectedBranchId} disabled={saving} onChange={(event) => setSelectedBranchId(event.target.value ? Number(event.target.value) : "")}><option value="">اختار الفرع</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}</select><button type="button" className="primary distribute-button" disabled={saving || !selectedBranchId || selectedBranchId === order.branch?.id} onClick={changeBranch}>{saving ? "جاري التوزيع…" : order.branch ? "تأكيد إعادة التوزيع" : "توزيع الأوردر"}</button></div>}
-              <fieldset className="status-picker" disabled={saving || !order.branch}><legend>اختار حالة التشغيل</legend>{operationalStatuses.map((status) => { const unavailable = order.status !== status.value && !allowedStatuses.includes(status.value); return <button type="button" key={status.value} className={order.status === status.value ? "is-selected" : ""} aria-pressed={order.status === status.value} disabled={saving || unavailable || order.status === status.value} title={unavailable ? "الانتقال للحالة دي غير متاح من الحالة الحالية" : undefined} onClick={() => changeStatus(status.value)}><span><i/>{status.label}</span><small>{order.status === status.value ? "الحالة الحالية" : unavailable ? "غير متاح حاليًا" : status.description}</small></button>; })}</fieldset>
+              <fieldset className="status-picker" disabled={saving || !order.branch}><legend>اختار حالة التشغيل</legend>{workflowStatuses(order).map((status) => { const unavailable = order.status !== status.value && !allowedStatuses.includes(status.value); return <button type="button" key={status.value} className={order.status === status.value ? "is-selected" : ""} aria-pressed={order.status === status.value} disabled={saving || unavailable || order.status === status.value} title={unavailable ? "الانتقال للحالة دي غير متاح من الحالة الحالية" : undefined} onClick={() => changeStatus(status.value)}><span><i/>{status.label}</span><small>{order.status === status.value ? "الحالة الحالية" : unavailable ? "غير متاح حاليًا" : status.description}</small></button>; })}</fieldset>
               <p className="field-notice">حالة التشغيل مستقلة عن الدفع؛ بدء التجهيز لا يعني إن الأوردر اتدفع.</p>
               {!order.branch && <p className="field-notice">لازم توزّع الأوردر على فرع قبل تحديث حالته.</p>}
               {order.branch && allowedStatuses.length === 0 && <p className="field-notice is-terminal">الأوردر في حالة نهائية. لو محتاج تعدّلها راجع مدير النظام.</p>}
@@ -159,7 +161,7 @@ export function OrderDetailsPage({ orderId }: { orderId: number }) {
 
             <section className="detail-card payment-card">
               <header><div><span className="section-icon violet"><Icon name="orders"/></span><div><h2>الدفع</h2><p>طريقة وحالة التحصيل</p></div></div></header>
-              <div className="payment-row"><span>طريقة الدفع</span><strong>{order.payment_method || "غير محددة"}</strong></div>
+              <div className="payment-row"><span>طريقة الدفع</span><strong>{paymentMethodLabel(order, "غير محددة")}</strong></div>
               <div className="payment-row"><span>حالة الدفع</span><strong className={order.paid ? "paid" : "unpaid"}>{order.paid ? "مدفوع بالكامل" : "غير مدفوع"}</strong></div>
               <button type="button" className={`payment-action ${order.paid ? "is-unpaid-action" : "is-paid-action"}`} disabled={saving} onClick={() => changePayment(!order.paid)}>{saving ? "جاري الحفظ…" : order.paid ? "تعديل إلى غير مدفوع" : "تسجيل تم التحصيل"}</button>
               <small className="payment-help">تحديث الدفع لا يغيّر حالة تشغيل الأوردر.</small>
@@ -176,6 +178,19 @@ export function OrderDetailsPage({ orderId }: { orderId: number }) {
       {previewItem?.image_full || previewItem?.image ? <div className="product-lightbox" role="dialog" aria-modal="true" aria-label={`صورة ${previewItem.name}`} onClick={() => setPreviewItem(null)}><button className="lightbox-close" onClick={() => setPreviewItem(null)} aria-label="إغلاق الصورة"><Icon name="close"/></button><div onClick={(event) => event.stopPropagation()}><Image loader={passthroughImageLoader} unoptimized src={previewItem.image_full || previewItem.image || ""} alt={previewItem.name} width={1200} height={1200}/><p>{previewItem.name}</p></div></div> : null}
     </div>
   );
+}
+
+function PreorderCard({ preorder }: { preorder: PreorderDetails }) {
+  const language = preorder.terms_lang === "ar" ? "العربية" : preorder.terms_lang === "en" ? "الإنجليزية" : "غير مسجلة";
+  return <section className="detail-card preorder-card">
+    <header><div><span className="section-icon preorder"><Icon name="orders"/></span><div><h2>Pre-order</h2><p>الشروط اللي العميل وافق عليها</p></div></div></header>
+    <div className="detail-grid">
+      <Info label="السعر الاسترشادي" value={preorder.indicative_price ? stripHtml(preorder.indicative_price) : "غير مسجل"}/>
+      <Info label="وقت الموافقة" value={preorder.agreed_at ? formatActivityDate(preorder.agreed_at) : "غير مسجل"}/>
+      <Info label="نسخة الشروط" value={preorder.terms_version || "غير مسجلة"}/>
+      <Info label="لغة الشروط" value={language}/>
+    </div>
+  </section>;
 }
 
 function ProductImage({ item, onPreview }: { item: OrderItem; onPreview: () => void }) {
